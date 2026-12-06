@@ -81,6 +81,19 @@
       right: 0;
       width: 100%;
       z-index: 150;
+      -webkit-transform: translate3d(0, 0, 0);
+      transform: translate3d(0, 0, 0);
+    }
+    header::before {
+      content: "";
+      position: absolute;
+      left: 0;
+      right: 0;
+      top: -60px;
+      height: 62px;
+      background: #1E3545;
+      pointer-events: none;
+      z-index: -1;
     }
     .header-badge-row {
       display: inline-flex;
