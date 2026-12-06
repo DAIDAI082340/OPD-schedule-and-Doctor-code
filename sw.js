@@ -1,5 +1,5 @@
-// 門診時段交叉查詢與醫師代碼查詢系統 - PWA Service Worker (v1.1.4)
-const CACHE_NAME = 'opd-pwa-v1.1.4';
+// 門診時段交叉查詢與醫師代碼查詢系統 - PWA Service Worker (v1.1.5)
+const CACHE_NAME = 'opd-pwa-v1.1.5';
 const ASSETS_TO_CACHE = [
   './',
   './index.html',

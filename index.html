@@ -63,6 +63,7 @@
       background-attachment: fixed;
       color: var(--text);
       line-height: 1.6;
+      padding-top: var(--fixed-header-height, 138px);
       padding-bottom: 540px; /* 充足空間防止下拉選單因視窗底部空間不足而強制向上彈出展開 */
       -webkit-font-smoothing: antialiased;
     }
@@ -74,8 +75,11 @@
       text-align: center;
       box-shadow: 0 4px 18px rgba(36, 56, 68, 0.22);
       border-bottom: 1px solid rgba(255, 255, 255, 0.15);
-      position: sticky;
+      position: fixed;
       top: 0;
+      left: 0;
+      right: 0;
+      width: 100%;
       z-index: 150;
     }
     .header-badge-row {
@@ -5259,14 +5263,28 @@
 
     // 防誤觸下拉重新整理 (Pull-to-Refresh)
     (function initPullToRefresh() {
+      const fixedHeader = document.querySelector('header');
+      function syncHeaderOffset() {
+        if (fixedHeader) {
+          document.documentElement.style.setProperty('--fixed-header-height', fixedHeader.offsetHeight + 'px');
+        }
+      }
+      syncHeaderOffset();
+      window.addEventListener('resize', syncHeaderOffset);
+      window.addEventListener('load', syncHeaderOffset);
+      if (fixedHeader && typeof ResizeObserver !== 'undefined') {
+        new ResizeObserver(syncHeaderOffset).observe(fixedHeader);
+      }
+
       const indicator = document.getElementById('ptrIndicator');
       const mainContainer = document.querySelector('.container');
       if (!indicator || !mainContainer) return;
 
       const JITTER_PX = 10;       // 前 10px 容許手指微晃不取消
-      const PREVENT_PX = 14;      // 垂直下拉超過 14px 才 preventDefault
-      const TRIGGER_PX = 95;      // 需垂直下拉達 95px 才進入放開立即更新
-      const MAX_PULL_PX = 52;     // 主內容平滑阻尼位移上限約 52px
+      const DEADZONE_PX = 36;     // 垂直下拉超過 36px 才 preventDefault 並顯示提示
+      const TRIGGER_PX = 165;     // 需垂直下拉達 165px 才進入放開立即更新
+      const DAMPING = 0.36;       // 主內容阻尼係數 0.36
+      const MAX_PULL_PX = 52;     // 主內容平滑阻尼位移上限 52px
       const FETCH_TIMEOUT_MS = 4000;
       const OFFLINE_HOLD_MS = 1800;
 
@@ -5436,22 +5454,23 @@
         }
 
         lastDy = dy;
-        if (dy <= 0) {
+        if (dy <= DEADZONE_PX) {
           mainContainer.style.transition = 'none';
           mainContainer.style.transform = 'translateY(0px)';
           hideIndicator();
           return;
         }
 
-        if (dy > PREVENT_PX && e.cancelable) {
+        if (e.cancelable) {
           e.preventDefault();
         }
 
-        const damped = Math.min(MAX_PULL_PX, Math.round(MAX_PULL_PX * (1 - Math.exp(-dy / 95))));
+        const effectiveDy = dy - DEADZONE_PX;
+        const damped = Math.min(MAX_PULL_PX, Math.round(effectiveDy * DAMPING));
         mainContainer.style.transition = 'none';
         mainContainer.style.transform = 'translateY(' + damped + 'px)';
 
-        const progress = Math.min(1, dy / TRIGGER_PX);
+        const progress = Math.min(1, effectiveDy / (TRIGGER_PX - DEADZONE_PX));
         const pillY = Math.round(-42 + progress * 56);
         indicator.classList.add('ptr-dragging', 'ptr-visible');
         indicator.classList.remove('ptr-loading', 'ptr-offline');
