@@ -51,6 +51,9 @@
       -webkit-font-smoothing: antialiased;
       text-rendering: optimizeLegibility;
     }
+    html, body {
+      overscroll-behavior-y: contain;
+    }
     body {
       font-family: "Microsoft JhengHei", "微軟正黑體", -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "PingFang TC", sans-serif;
       font-size: 17.5px;
@@ -71,7 +74,9 @@
       text-align: center;
       box-shadow: 0 4px 18px rgba(36, 56, 68, 0.22);
       border-bottom: 1px solid rgba(255, 255, 255, 0.15);
-      position: relative;
+      position: sticky;
+      top: 0;
+      z-index: 150;
     }
     .header-badge-row {
       display: inline-flex;
@@ -2176,9 +2181,59 @@
         display: block !important;
       }
     }
+    /* 防誤觸下拉重新整理（Pull-to-Refresh）提示膠囊 */
+    #ptrIndicator {
+      position: fixed;
+      top: 0;
+      left: 50%;
+      transform: translate(-50%, -120%);
+      opacity: 0;
+      z-index: 250;
+      pointer-events: none;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 6px;
+      padding: 7px 16px;
+      border-radius: 999px;
+      background: rgba(21, 39, 51, 0.94);
+      color: #f8fafc;
+      border: 1px solid rgba(231, 198, 118, 0.45);
+      box-shadow: 0 6px 18px rgba(15, 23, 42, 0.32);
+      backdrop-filter: blur(8px);
+      -webkit-backdrop-filter: blur(8px);
+      font-size: 0.85rem;
+      font-weight: 700;
+      letter-spacing: 0.02em;
+      white-space: nowrap !important;
+      word-break: keep-all !important;
+      transition: transform 0.22s cubic-bezier(0.22, 1, 0.36, 1), opacity 0.2s ease, background-color 0.2s ease, border-color 0.2s ease;
+    }
+    #ptrIndicator.ptr-dragging {
+      transition: none;
+    }
+    #ptrIndicator.ptr-visible {
+      opacity: 1;
+    }
+    #ptrIndicator.ptr-ready {
+      background: rgba(30, 64, 82, 0.96);
+      border-color: rgba(231, 198, 118, 0.9);
+      color: #fef3c7;
+    }
+    #ptrIndicator.ptr-loading {
+      background: rgba(21, 39, 51, 0.96);
+      border-color: rgba(123, 178, 186, 0.85);
+      color: #e0f2fe;
+    }
+    #ptrIndicator.ptr-offline {
+      background: rgba(124, 45, 18, 0.95);
+      border-color: rgba(251, 191, 36, 0.85);
+      color: #fef3c7;
+    }
 </style>
 </head>
 <body>
+  <div id="ptrIndicator" role="status" aria-live="polite">↓ 繼續下拉以更新</div>
 
   <header>
     <div class="header-badge-row">
@@ -5193,11 +5248,245 @@
     }
 
     // PWA Service Worker 註冊 (離線秒開與自動快取)
+    let swReg = null;
     if ('serviceWorker' in navigator) {
       window.addEventListener('load', function() {
-        navigator.serviceWorker.register('./sw.js').catch(function() {});
+        navigator.serviceWorker.register('./sw.js').then(function(reg) {
+          swReg = reg;
+        }).catch(function() {});
       });
     }
+
+    // 防誤觸下拉重新整理 (Pull-to-Refresh)
+    (function initPullToRefresh() {
+      const indicator = document.getElementById('ptrIndicator');
+      const mainContainer = document.querySelector('.container');
+      if (!indicator || !mainContainer) return;
+
+      const JITTER_PX = 10;       // 前 10px 容許手指微晃不取消
+      const PREVENT_PX = 14;      // 垂直下拉超過 14px 才 preventDefault
+      const TRIGGER_PX = 95;      // 需垂直下拉達 95px 才進入放開立即更新
+      const MAX_PULL_PX = 52;     // 主內容平滑阻尼位移上限約 52px
+      const FETCH_TIMEOUT_MS = 4000;
+      const OFFLINE_HOLD_MS = 1800;
+
+      let isTracking = false;
+      let isLocked = false;
+      let isRefreshing = false;
+      let startX = 0;
+      let startY = 0;
+      let lastDy = 0;
+      let hideTimer = null;
+
+      function getScrollTop() {
+        return window.scrollY || document.documentElement.scrollTop || document.body.scrollTop || 0;
+      }
+
+      function isAnyModalOpen() {
+        if (document.querySelector('.modal-overlay.active, .image-viewer-modal.active')) {
+          return true;
+        }
+        const pwaModalEl = document.getElementById('pwaModal');
+        if (pwaModalEl && window.getComputedStyle(pwaModalEl).display !== 'none') {
+          return true;
+        }
+        return false;
+      }
+
+      function isInteractiveTarget(target) {
+        return !!(target && target.closest && target.closest('input, select, textarea, button, a'));
+      }
+
+      function resetContainerTransform(animate) {
+        if (animate) {
+          mainContainer.style.transition = 'transform 0.28s cubic-bezier(0.22, 1, 0.36, 1)';
+          mainContainer.style.transform = 'translateY(0px)';
+          setTimeout(function() {
+            if (!isLocked) {
+              mainContainer.style.transition = '';
+              mainContainer.style.transform = '';
+            }
+          }, 300);
+        } else {
+          mainContainer.style.transition = '';
+          mainContainer.style.transform = '';
+        }
+      }
+
+      function hideIndicator() {
+        indicator.classList.remove('ptr-dragging', 'ptr-visible', 'ptr-ready', 'ptr-loading', 'ptr-offline');
+        indicator.style.transform = 'translate(-50%, -120%)';
+        indicator.style.opacity = '';
+      }
+
+      function showStatusPill(text, stateClass) {
+        if (hideTimer) {
+          clearTimeout(hideTimer);
+          hideTimer = null;
+        }
+        indicator.classList.remove('ptr-dragging', 'ptr-ready', 'ptr-loading', 'ptr-offline');
+        indicator.classList.add('ptr-visible');
+        if (stateClass) indicator.classList.add(stateClass);
+        indicator.textContent = text;
+        indicator.style.opacity = '';
+        indicator.style.transform = 'translate(-50%, 14px)';
+      }
+
+      function cancelGesture() {
+        isTracking = false;
+        isLocked = false;
+        lastDy = 0;
+        resetContainerTransform(true);
+        hideIndicator();
+      }
+
+      function triggerRefresh() {
+        isRefreshing = true;
+        resetContainerTransform(true);
+        showStatusPill('檢查更新中...', 'ptr-loading');
+
+        const showOffline = function() {
+          showStatusPill('目前離線，已使用本機資料', 'ptr-offline');
+          hideTimer = setTimeout(function() {
+            hideIndicator();
+            isRefreshing = false;
+            hideTimer = null;
+          }, OFFLINE_HOLD_MS);
+        };
+
+        if (navigator.onLine === false) {
+          showOffline();
+          return;
+        }
+
+        let controller = null;
+        let timeoutId = null;
+        const fetchOpts = { cache: 'no-store' };
+        if (typeof AbortController !== 'undefined') {
+          controller = new AbortController();
+          fetchOpts.signal = controller.signal;
+          timeoutId = setTimeout(function() {
+            controller.abort();
+          }, FETCH_TIMEOUT_MS);
+        }
+
+        fetch(location.href, fetchOpts)
+          .then(function(res) {
+            if (timeoutId) clearTimeout(timeoutId);
+            if (!res || !res.ok) throw new Error('network_not_ok');
+            const updateTask = (swReg && typeof swReg.update === 'function')
+              ? swReg.update().catch(function() {})
+              : Promise.resolve();
+            return updateTask.then(function() {
+              location.reload();
+            });
+          })
+          .catch(function() {
+            if (timeoutId) clearTimeout(timeoutId);
+            showOffline();
+          });
+      }
+
+      document.addEventListener('touchstart', function(e) {
+        if (isRefreshing) return;
+        if (e.touches.length !== 1) {
+          if (isTracking || isLocked) cancelGesture();
+          return;
+        }
+        if (getScrollTop() > 0) return;
+        if (isAnyModalOpen()) return;
+        if (isInteractiveTarget(e.target)) return;
+
+        if (hideTimer) {
+          clearTimeout(hideTimer);
+          hideTimer = null;
+        }
+        const t = e.touches[0];
+        startX = t.clientX;
+        startY = t.clientY;
+        lastDy = 0;
+        isTracking = true;
+        isLocked = false;
+      }, { passive: true });
+
+      document.addEventListener('touchmove', function(e) {
+        if (!isTracking || isRefreshing) return;
+        if (e.touches.length !== 1) {
+          cancelGesture();
+          return;
+        }
+        const t = e.touches[0];
+        const dx = t.clientX - startX;
+        const dy = t.clientY - startY;
+
+        if (!isLocked) {
+          if (getScrollTop() > 0) {
+            isTracking = false;
+            return;
+          }
+          if (Math.abs(dx) <= JITTER_PX && Math.abs(dy) <= JITTER_PX) {
+            return;
+          }
+          if (dy > JITTER_PX && dy >= Math.abs(dx)) {
+            isLocked = true;
+          } else {
+            isTracking = false;
+            return;
+          }
+        }
+
+        lastDy = dy;
+        if (dy <= 0) {
+          mainContainer.style.transition = 'none';
+          mainContainer.style.transform = 'translateY(0px)';
+          hideIndicator();
+          return;
+        }
+
+        if (dy > PREVENT_PX && e.cancelable) {
+          e.preventDefault();
+        }
+
+        const damped = Math.min(MAX_PULL_PX, Math.round(MAX_PULL_PX * (1 - Math.exp(-dy / 95))));
+        mainContainer.style.transition = 'none';
+        mainContainer.style.transform = 'translateY(' + damped + 'px)';
+
+        const progress = Math.min(1, dy / TRIGGER_PX);
+        const pillY = Math.round(-42 + progress * 56);
+        indicator.classList.add('ptr-dragging', 'ptr-visible');
+        indicator.classList.remove('ptr-loading', 'ptr-offline');
+        indicator.style.transform = 'translate(-50%, ' + pillY + 'px)';
+        indicator.style.opacity = String(Math.min(1, 0.25 + progress * 0.75));
+
+        if (dy >= TRIGGER_PX) {
+          indicator.classList.add('ptr-ready');
+          indicator.textContent = '↻ 放開立即更新';
+        } else {
+          indicator.classList.remove('ptr-ready');
+          indicator.textContent = '↓ 繼續下拉以更新';
+        }
+      }, { passive: false });
+
+      document.addEventListener('touchend', function() {
+        if (!isTracking) return;
+        const shouldRefresh = isLocked && lastDy >= TRIGGER_PX && !isRefreshing;
+        isTracking = false;
+        isLocked = false;
+        lastDy = 0;
+
+        if (shouldRefresh) {
+          triggerRefresh();
+        } else {
+          resetContainerTransform(true);
+          hideIndicator();
+        }
+      }, { passive: true });
+
+      document.addEventListener('touchcancel', function() {
+        if (!isTracking) return;
+        cancelGesture();
+      }, { passive: true });
+    })();
 
     window.onload = initApp;
   </script>

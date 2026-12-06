@@ -1,5 +1,5 @@
-// 門診時段交叉查詢與醫師代碼查詢系統 - PWA Service Worker (v1.1.3)
-const CACHE_NAME = 'opd-pwa-v1.1.3';
+// 門診時段交叉查詢與醫師代碼查詢系統 - PWA Service Worker (v1.1.4)
+const CACHE_NAME = 'opd-pwa-v1.1.4';
 const ASSETS_TO_CACHE = [
   './',
   './index.html',
@@ -40,6 +40,11 @@ self.addEventListener('fetch', (event) => {
   // 只處理 GET 請求
   if (event.request.method !== 'GET') return;
 
+  // 下拉更新的即時連線探測（cache: 'no-store'）直接走網路，避免離線時回傳快取造成誤判
+  if (event.request.cache === 'no-store' && event.request.mode !== 'navigate') {
+    return;
+  }
+
   // 即時掛號數據與帶有動態時間戳的請求：採用 Network-First（網路優先獲取最新資料，離線時才讀快取）
   if (event.request.url.includes('live_registration.json') || event.request.url.includes('_t=')) {
     event.respondWith(
@@ -52,6 +57,35 @@ self.addEventListener('fetch', (event) => {
           return networkResponse;
         })
         .catch(() => caches.match(event.request))
+    );
+    return;
+  }
+
+  // HTML 頁面請求：採用 Network-First（優先抓 GitHub 最新版並更新快取，離線才退回本機快取）
+  const reqUrl = new URL(event.request.url);
+  const acceptHeader = event.request.headers.get('accept') || '';
+  const isHtmlRequest =
+    reqUrl.origin === self.location.origin &&
+    (event.request.mode === 'navigate' ||
+      acceptHeader.includes('text/html') ||
+      reqUrl.pathname.endsWith('.html') ||
+      reqUrl.pathname.endsWith('/'));
+
+  if (isHtmlRequest) {
+    event.respondWith(
+      fetch(event.request.url, { cache: 'no-cache' })
+        .then((networkResponse) => {
+          if (networkResponse && networkResponse.status === 200) {
+            const responseClone = networkResponse.clone();
+            caches.open(CACHE_NAME).then((cache) => cache.put(event.request, responseClone));
+          }
+          return networkResponse;
+        })
+        .catch(() =>
+          caches.match(event.request).then((cached) =>
+            cached || caches.match('./index.html') || caches.match('./')
+          )
+        )
     );
     return;
   }
